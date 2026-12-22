@@ -1,0 +1,17 @@
+# Nothing personal lives in this repo: the widget reads the Claude Code login from
+# ~/.claude/.credentials.json at run time. Keep any local copy of it out anyway.
+.credentials.json
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store
+.vscode/
+.idea/
