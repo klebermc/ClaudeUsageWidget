@@ -9,6 +9,7 @@ only python3-gi and python3-cairo, which ship with Ubuntu's desktop.
 """
 
 import argparse
+import copy
 import datetime as dt
 import json
 import os
@@ -55,7 +56,7 @@ def read_token():
     if not token:
         return None, "No Claude Code login found (run `claude` and log in)"
     expires_ms = oauth.get("expiresAt")
-    if expires_ms and expires_ms / 1000 < dt.datetime.now().timestamp():
+    if isinstance(expires_ms, (int, float)) and expires_ms / 1000 < dt.datetime.now().timestamp():
         # Refreshing here would rotate Claude Code's refresh token behind its back.
         return None, "Login token expired: open Claude Code to refresh it"
     return token, None
@@ -70,12 +71,28 @@ def fetch_usage(token, timeout=15):
             "User-Agent": "claude-usage-widget",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.load(resp)
+    with _OPENER.open(req, timeout=timeout) as resp:
+        data = json.load(resp)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected response")
+    return data
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib keeps the Authorization header across redirects, even to other hosts.
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def as_pct(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def parse_time(s):
-    if not s:
+    if not isinstance(s, str) or not s:
         return None
     try:
         t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
@@ -94,15 +111,17 @@ class Snapshot:
         self.week_pct = self.week_reset = None
         self.warn, self.crit = WARN_PCT, CRIT_PCT
         if data:
-            five = data.get("five_hour") or {}
-            week = data.get("seven_day") or {}
-            self.session_pct = five.get("utilization")
+            five = data.get("five_hour") if isinstance(data.get("five_hour"), dict) else {}
+            week = data.get("seven_day") if isinstance(data.get("seven_day"), dict) else {}
+            meter = data.get("meter") if isinstance(data.get("meter"), dict) else {}
+            self.session_pct = as_pct(five.get("utilization"))
             self.session_reset = parse_time(five.get("resets_at"))
-            self.week_pct = week.get("utilization")
+            self.week_pct = as_pct(week.get("utilization"))
             self.week_reset = parse_time(week.get("resets_at"))
-            meter = data.get("meter") or {}
-            self.warn = meter.get("warning") or WARN_PCT
-            self.crit = meter.get("critical") or CRIT_PCT
+            self.warn = as_pct(meter.get("warning")) or WARN_PCT
+            self.crit = as_pct(meter.get("critical")) or CRIT_PCT
+            if self.session_pct is None:
+                self.error = "Unexpected response from the usage service"
 
     @property
     def ok(self):
@@ -288,6 +307,7 @@ class Tray:
         self.snap = Snapshot(error="Loading…")
         self.revision = 1
         self.fetching = False
+        self.last_manual = 0.0
         self.loop = GLib.MainLoop()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.bus_name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
@@ -330,7 +350,7 @@ class Tray:
 
     def on_sni_call(self, conn, sender, path, iface, method, params, invocation):
         if method in ("Activate", "SecondaryActivate"):
-            self.refresh()
+            self.manual_refresh()
         invocation.return_value(None)
 
     # -- dbusmenu
@@ -389,7 +409,7 @@ class Tray:
 
     def on_click(self, item_id):
         if item_id == ID_REFRESH:
-            self.refresh()
+            self.manual_refresh()
         elif item_id == ID_OPEN:
             subprocess.Popen(["xdg-open", USAGE_PAGE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif item_id == ID_QUIT:
@@ -408,6 +428,13 @@ class Tray:
         self.bus.emit_signal(None, MENU_PATH, "com.canonical.dbusmenu", "LayoutUpdated",
                              GLib.Variant("(ui)", (self.revision, 0)))
 
+    def manual_refresh(self):
+        # Any process on the session bus can click; don't let it hammer the server.
+        now = GLib.get_monotonic_time() / 1e6
+        if now - self.last_manual >= 10:
+            self.last_manual = now
+            self.refresh()
+
     def refresh(self):
         # Network I/O in a thread so a slow request never freezes the tray item.
         if self.fetching:
@@ -417,7 +444,10 @@ class Tray:
         return True
 
     def _fetch(self):
-        snap = poll_once(self.snap)
+        try:
+            snap = poll_once(self.snap)
+        except Exception:  # never leave self.fetching stuck: the widget would stop polling
+            snap = Snapshot(error="Unexpected error while updating")
         GLib.idle_add(self._apply, snap)
 
     def _apply(self, snap):
@@ -449,15 +479,21 @@ def poll_once(previous=None):
         except (urllib.error.URLError, OSError, ValueError):
             err = "Offline: showing last known values"
     if previous is not None and previous.ok:
-        previous.error = err
-        return previous
+        stale = copy.copy(previous)  # the main loop is still drawing from `previous`
+        stale.error = err
+        return stale
     return Snapshot(error=err)
+
+
+def env_poll():
+    v = os.environ.get("CLAUDE_USAGE_POLL", "")
+    return int(v) if v.isdigit() else DEFAULT_POLL_S
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--once", action="store_true", help="print the current usage and exit (no tray)")
-    ap.add_argument("--poll", type=int, default=int(os.environ.get("CLAUDE_USAGE_POLL", DEFAULT_POLL_S)),
+    ap.add_argument("--poll", type=int, default=env_poll(),
                     help=f"seconds between server polls (default {DEFAULT_POLL_S}, minimum 60)")
     args = ap.parse_args()
     if args.once:

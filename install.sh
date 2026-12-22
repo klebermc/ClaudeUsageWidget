@@ -9,6 +9,7 @@ APP=claude-usage-widget
 DEST="${XDG_DATA_HOME:-$HOME/.local/share}/$APP"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="$UNIT_DIR/$APP.service"
+[[ "$DEST" == /* ]] || { echo "XDG_DATA_HOME must be an absolute path." >&2; exit 1; }
 SRC="$(cd "$(dirname "$0")" && pwd)/src/claude_usage_widget.py"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
@@ -35,9 +36,11 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/env python3 $DEST/$APP.py
+ExecStart=/usr/bin/env python3 "${DEST//%/%%}/$APP.py"
 Restart=on-failure
 RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
 
 [Install]
 WantedBy=graphical-session.target
