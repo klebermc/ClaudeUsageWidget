@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tray battery showing how much of the current Claude session (5-hour window) is left.
+"""Tray progress bar showing how much of the current Claude session (5-hour window) is used.
 
-The icon drains as the session is used; the label next to it shows the percentage
+The bar fills as the session is used; the label next to it shows the percentage
 used and the time until the window resets. Clicking it opens a menu with details.
 
 Talks to the tray directly over D-Bus (StatusNotifierItem + dbusmenu), so it needs
@@ -152,9 +152,11 @@ def summary_lines(snap):
     """Text used by the menu and by --once."""
     lines = []
     if snap.ok:
-        reset_left = fmt_left(snap.session_reset)
         lines.append(f"Session: {snap.session_pct:.0f}% used, {100 - snap.session_pct:.0f}% left")
-        lines.append(f"Resets in {reset_left} (at {fmt_clock(snap.session_reset)})")
+        if snap.session_reset is None:
+            lines.append("No session running: the 5-hour window starts with your next message")
+        else:
+            lines.append(f"Resets in {fmt_left(snap.session_reset)} (at {fmt_clock(snap.session_reset)})")
         if snap.week_pct is not None:
             lines.append(f"Week: {snap.week_pct:.0f}% used, resets {fmt_clock(snap.week_reset)}")
     if snap.error:
@@ -166,7 +168,9 @@ def summary_lines(snap):
 def label_text(snap):
     if not snap.ok:
         return "Claude –"
-    return f"{snap.session_pct:.0f}% · {fmt_left(snap.session_reset)}"
+    # Between windows the server sends no reset time: the next window starts on first use.
+    left = "idle" if snap.session_reset is None else fmt_left(snap.session_reset)
+    return f"{snap.session_pct:.0f}% · {left}"
 
 
 # ---------------------------------------------------------------- icon drawing
@@ -181,35 +185,38 @@ def level_colour(snap):
     return (0.30, 0.78, 0.40)
 
 
-def draw_battery(size, snap):
-    """Return (w, h, ARGB32 bytes in network order) as StatusNotifierItem expects."""
+def draw_bar(size, snap):
+    """Return (w, h, ARGB32 bytes in network order) as StatusNotifierItem expects.
+
+    A progress bar that fills left to right as the session is used, matching the % label.
+    """
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     cr = cairo.Context(surf)
     s = size / 22.0  # drawn on a 22 px grid, scaled for HiDPI sizes
-    line = max(1.0, 1.6 * s)
-    x, y, w, h = 1.5 * s, 6 * s, 17 * s, 10 * s
-    cap_w, cap_h = 2 * s, 4 * s
+    line = max(1.0, 1.4 * s)
+    x, y, w, h = 1 * s, 6.5 * s, 20 * s, 9 * s
 
-    cr.set_source_rgb(0.92, 0.92, 0.92)
-    cr.set_line_width(line)
+    # Dark track so the unused part reads as empty on both light and dark panels.
+    cr.set_source_rgba(0, 0, 0, 0.35)
     cr.rectangle(x, y, w, h)
-    cr.stroke()
-    cr.rectangle(x + w + line / 2, y + (h - cap_h) / 2, cap_w, cap_h)
     cr.fill()
 
-    pad = line / 2 + 1.2 * s
-    inner_w = w - 2 * pad
-    left = 0.0 if not snap.ok else max(0.0, min(100.0, 100.0 - snap.session_pct)) / 100.0
-    cr.set_source_rgb(*level_colour(snap))
+    pad = line / 2 + 1.0 * s
+    inner_w, inner_h = w - 2 * pad, h - 2 * pad
     if snap.ok:
-        # Keep a sliver visible at 0% left so "empty" still reads as a red battery.
-        fill_w = max(inner_w * left, 1.0 * s)
-        cr.rectangle(x + pad, y + pad, fill_w, h - 2 * pad)
-        cr.fill()
-    else:
-        cr.set_font_size(8 * s)
-        cr.move_to(x + w / 2 - 2.2 * s, y + h - 2 * s)
-        cr.show_text("?")
+        used = max(0.0, min(100.0, snap.session_pct)) / 100.0
+        if used > 0:
+            cr.set_source_rgb(*level_colour(snap))
+            # At least one pixel, so 1% doesn't look the same as idle.
+            cr.rectangle(x + pad, y + pad, max(inner_w * used, 1.0), inner_h)
+            cr.fill()
+
+    cr.set_source_rgb(*((0.92, 0.92, 0.92) if snap.ok else (0.6, 0.6, 0.6)))
+    cr.set_line_width(line)
+    if not snap.ok:
+        cr.set_dash([2 * s, 1.5 * s])  # dashed outline = no data
+    cr.rectangle(x + line / 2, y + line / 2, w - line, h - line)
+    cr.stroke()
 
     surf.flush()
     stride, raw = surf.get_stride(), bytes(surf.get_data())
@@ -330,7 +337,7 @@ class Tray:
     # -- StatusNotifierItem
     def on_sni_prop(self, conn, sender, path, iface, prop):
         if prop == "IconPixmap":
-            return GLib.Variant("a(iiay)", [draw_battery(n, self.snap) for n in (22, 32, 44)])
+            return GLib.Variant("a(iiay)", [draw_bar(n, self.snap) for n in (22, 32, 44)])
         if prop == "ToolTip":
             return GLib.Variant("(sa(iiay)ss)", ("", [], "Claude usage", "\n".join(summary_lines(self.snap))))
         simple = {

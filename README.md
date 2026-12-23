@@ -2,14 +2,14 @@
 
 > **Note:** The code and documentation in this repository were written by an AI coding agent (Claude). Kleber Cabral specified the tool, directed the work and tested it.
 
-A small battery in the Linux top bar that shows how much of your current Claude session is left, so you can tell at a glance whether to keep going or slow down.
+A small progress bar in the Linux top bar that shows how much of your current Claude session is used, so you can tell at a glance whether to keep going or slow down.
 
 ```
-[▮▮▮▮▯] 18% · 2h39m
+[■■□□□□□□] 18% · 2h39m
 ```
 
-- **Battery level:** what is left of the current 5-hour session window. It drains as you use Claude, turns amber at 75% used and red at 90%; the server's own thresholds are used when it sends them. Grey with a `?` means no data (not logged in, or the login expired).
-- **Label:** percentage used, then time until the session resets.
+- **Bar:** how much of the current 5-hour session window is used. It fills left to right as you use Claude, green, then amber from 75% and red from 90% (the server's own thresholds are used when it sends them). A dashed grey outline means no data (not logged in, or the login expired).
+- **Label:** percentage used, then time until the session resets. `idle` means no session is running: the 5-hour window starts with your next message, so until then there is no reset time.
 - **Click:** a menu with the details (session and weekly usage, reset times, last update), *Refresh now*, *Open usage page* (claude.ai usage settings) and *Quit*.
 
 It counts usage across Claude Code and the Claude apps, as the account's plan limits do.
@@ -27,7 +27,7 @@ The usage service is not a documented public API; if Anthropic changes it, the w
 ## Structure
 
 ```
-src/claude_usage_widget.py   the widget (tray item, menu, icon drawing, polling)
+src/claude_usage_widget.py   the widget (tray item, menu, bar drawing, polling)
 install.sh                   per-user install as a systemd user service
 ```
 
@@ -60,7 +60,7 @@ On a remote machine, `--once` over ssh works without a desktop.
 
 - Python 3.8+
 - PyGObject (`python3-gi`) for D-Bus and the main loop
-- pycairo (`python3-cairo`) to draw the battery
+- pycairo (`python3-cairo`) to draw the bar
 
 ## Status
 
